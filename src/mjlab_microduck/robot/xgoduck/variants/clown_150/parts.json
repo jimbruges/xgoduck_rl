@@ -96,5 +96,8 @@
  "warmstart": {
   "experiment": "xgoduck_velocity",
   "file": "../warmstart_walk.pt"
+ },
+ "rewards": {
+  "move_when_commanded": -5.0
  }
 }
