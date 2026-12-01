@@ -15,6 +15,8 @@ import mujoco
 from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
 from mjlab.utils.spec_config import CollisionCfg
 
+from mjlab_microduck.robot.xgoduck import variants as xgoduck_variants
+
 from mjlab_microduck.actuator import FrictionDRBamActuatorCfg
 
 
@@ -108,11 +110,18 @@ def _disable_unnamed_geoms(spec: mujoco.MjSpec) -> mujoco.MjSpec:
 
 
 def get_walk_spec() -> mujoco.MjSpec:
-    return _disable_unnamed_geoms(mujoco.MjSpec.from_file(str(XGODUCK_WALK_XML)))
+    spec = mujoco.MjSpec.from_file(str(XGODUCK_WALK_XML))
+    return _disable_unnamed_geoms(xgoduck_variants.apply(spec))
 
 
 def get_standup_spec() -> mujoco.MjSpec:
-    return _disable_unnamed_geoms(mujoco.MjSpec.from_file(str(XGODUCK_ALLCOLLISIONS_XML)))
+    spec = mujoco.MjSpec.from_file(str(XGODUCK_ALLCOLLISIONS_XML))
+    return _disable_unnamed_geoms(xgoduck_variants.apply(spec))
+
+
+# A variant's warm-start checkpoint must be in logs/ before train.py resolves
+# --agent.load-run; this module is imported (via the task entry point) first.
+xgoduck_variants.install_warmstart()
 
 
 XGODUCK_WALK_ROBOT_CFG = EntityCfg(

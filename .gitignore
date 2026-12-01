@@ -40,3 +40,9 @@ backup_onnx/
 logdir/.claude/
 logdir/
 logdir/.claude/worktrees/
+
+# duckshop
+tools/duckshop/uploads/
+src/mjlab_microduck/robot/xgoduck/variants/*/*.log
+src/mjlab_microduck/robot/xgoduck/variants/*/scene_view.xml
+!src/mjlab_microduck/robot/xgoduck/variants/warmstart_walk.pt

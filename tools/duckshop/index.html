@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Duckshop</title>
+<style>
+  :root { --bg:#f6f5f2; --panel:#fff; --ink:#1d1d1b; --mute:#6b6b66; --line:#dddbd4; --accent:#e8742c; --new:#e8742c; --old:#4aa3a0; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#161615; --panel:#20201e; --ink:#ecebe6; --mute:#9a9992; --line:#353532; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--ink); display:grid; grid-template-columns:360px 1fr; height:100vh; }
+  aside { overflow:auto; padding:14px; border-right:1px solid var(--line); background:var(--panel); }
+  h1 { font-size:18px; margin:0 0 10px; } h2 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--mute); margin:18px 0 6px; }
+  label { display:block; margin:6px 0 2px; color:var(--mute); font-size:12px; }
+  select, input, button { font:inherit; color:inherit; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:5px 7px; width:100%; }
+  button { cursor:pointer; background:var(--accent); color:#fff; border:0; margin-top:6px; } button.ghost { background:var(--bg); color:var(--ink); border:1px solid var(--line); }
+  .row { display:grid; grid-template-columns:repeat(3,1fr); gap:6px; } .row2 { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+  #view { position:relative; } canvas { display:block; }
+  #legend { position:absolute; left:12px; top:10px; font-size:12px; color:var(--mute); }
+  #legend b.n { color:var(--new); } #legend b.o { color:var(--old); }
+  pre { background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:6px; max-height:220px; overflow:auto; font-size:11px; white-space:pre-wrap; }
+  .swaps div { display:flex; justify-content:space-between; font-size:12px; padding:2px 0; }
+  .msg { font-size:12px; color:var(--mute); min-height:1em; }
+  @media (max-width:800px) { body { grid-template-columns:1fr; grid-template-rows:auto 60vh; } aside { order:1; } }
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<aside>
+  <h1>Duckshop</h1>
+  <div class="msg" id="msg"></div>
+
+  <h2>1 · Part</h2>
+  <label>Part to replace</label><select id="part"></select>
+  <label>New STL</label><input type="file" id="file" accept=".stl">
+
+  <h2>2 · Placement on the part's body</h2>
+  <label>Start from</label><select id="preset"></select>
+  <label>Move (mm, body frame)</label>
+  <div class="row"><input id="tx" type="number" step="0.5" value="0"><input id="ty" type="number" step="0.5" value="0"><input id="tz" type="number" step="0.5" value="0"></div>
+  <label>Rotate (deg about body X, Y, Z)</label>
+  <div class="row"><input id="rx" type="number" step="5" value="0"><input id="ry" type="number" step="5" value="0"><input id="rz" type="number" step="5" value="0"></div>
+  <button class="ghost" id="align">Auto-align to the stock part (ICP)</button>
+  <label>Mass (g): the slicer's estimate. Empty: scale the stock mass by volume</label><input id="mass" type="number" step="0.5">
+  <label>Real mass of the stock part (g): its CAD error moves to the trunk</label><input id="stockreal" type="number" step="0.1">
+  <button id="add">Use this placement for the part</button>
+
+  <h2>3 · Variant</h2>
+  <div class="swaps" id="swaps"></div>
+  <label>Variant name</label><input id="vname" placeholder="clown_80">
+  <button id="save">Save variant</button>
+  <label>Load saved variant</label><select id="variants"></select>
+
+  <h2>4 · Check in MuJoCo (this Mac)</h2>
+  <div class="row2"><button class="ghost" id="viewer">Open MuJoCo viewer</button><button class="ghost" id="play">Play current walk policy</button></div>
+
+  <h2>5 · Train a new policy</h2>
+  <div class="row2">
+    <div><label>Policy</label><select id="task"><option value="walk">Walk</option><option value="getup">Get up</option></select></div>
+    <div><label>Where</label><select id="target"><option value="hf">HF Jobs GPU</option><option value="local">This Mac (CPU, slow)</option></select></div>
+  </div>
+  <div class="row2">
+    <div><label>Iterations</label><input id="iters" type="number" value="800"></div>
+    <div><label>Envs</label><input id="envs" type="number" value="4096"></div>
+  </div>
+  <div class="row2">
+    <div><label>GPU flavor</label><select id="flavor"><option>l4x1</option><option>a10g-large</option><option>a100-large</option><option>h100</option></select></div>
+    <div><label>Warm start (walk)</label><select id="warm"><option value="1">from current policy</option><option value="">from scratch</option></select></div>
+  </div>
+  <label>HF namespace (empty: your account)</label><input id="ns">
+  <div class="row2"><button id="train">Train</button><button class="ghost" id="fetch">Get trained policy</button></div>
+  <pre id="log">no log yet</pre>
+</aside>
+<div id="view"><div id="legend"><b class="o">teal</b> stock part · <b class="n">orange</b> new part</div></div>
+
+<script type="module">
+import * as THREE from "three";
+import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { STLLoader } from "three/addons/loaders/STLLoader.js";
+
+const $ = id => document.getElementById(id);
+const msg = t => $("msg").textContent = t;
+const api = async (path, body, raw) => {
+  const r = await fetch(path, body === undefined ? {} : { method: "POST", body: raw ? body : JSON.stringify(body) });
+  const j = await r.json(); if (j.error) { msg(j.error); throw new Error(j.error); } return j;
+};
+
+// --- scene: z up, metres, the duck at its STAND keyframe
+const view = $("view"), renderer = new THREE.WebGLRenderer({ antialias: true });
+view.appendChild(renderer.domElement);
+const scene = new THREE.Scene(); scene.background = new THREE.Color(getComputedStyle(document.body).backgroundColor);
+THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
+const cam = new THREE.PerspectiveCamera(35, 1, 0.005, 10); cam.up.set(0, 0, 1); cam.position.set(0.35, -0.45, 0.3);
+const ctl = new OrbitControls(cam, renderer.domElement); ctl.target.set(0, 0, 0.08);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x666666, 1.6)); const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(1, -1, 2); scene.add(sun);
+const grid = new THREE.GridHelper(0.6, 30, 0x999999, 0xcccccc); grid.rotation.x = Math.PI / 2; scene.add(grid);
+function resize() { const w = view.clientWidth, h = view.clientHeight || innerHeight; renderer.setSize(w, h); cam.aspect = w / h; cam.updateProjectionMatrix(); }
+addEventListener("resize", resize); resize();
+renderer.setAnimationLoop(() => { ctl.update(); renderer.render(scene, cam); });
+
+const loader = new STLLoader();
+const stlGeom = url => new Promise((ok, bad) => loader.load(url, ok, undefined, bad));
+const mat = (c, o = 1) => new THREE.MeshStandardMaterial({ color: c, roughness: .6, transparent: o < 1, opacity: o });
+const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+
+let robot, bodies = {}, stockMeshes = {}, newMeshes = {}, presets = {};
+const swaps = {};        // mesh -> {upload, filename, matrix, mass_g, raw}
+let current = null;      // the upload being placed: {id, filename}
+
+async function init() {
+  robot = await api("/api/robot"); presets = robot.presets;
+  $("part").innerHTML = robot.parts.map(p => `<option value="${p.mesh}">${p.mesh} (${p.body}, ${p.mass_g} g)</option>`).join("");
+  $("variants").innerHTML = `<option value="">—</option>` + robot.variants.map(v => `<option${v === robot.active ? " selected" : ""}>${v}</option>`).join("");
+  for (const p of robot.parts) {
+    const g = new THREE.Group(); g.position.fromArray(p.pos); g.quaternion.set(p.quat[1], p.quat[2], p.quat[3], p.quat[0]);
+    scene.add(g); bodies[p.mesh] = g;
+    const m = new THREE.Mesh(await stlGeom(`/mesh/stock/${p.mesh}`), mat(0xbdbab0)); g.add(m); stockMeshes[p.mesh] = m;
+  }
+  const s = robot.parts.find(p => p.mesh === "left_ankle") ? "left_ankle" : robot.parts[0].mesh;
+  $("part").value = s; partChanged();
+  msg("Pick a part, upload an STL, place it, then save a variant.");
+}
+
+function partChanged() {
+  const mesh = $("part").value;
+  for (const [k, m] of Object.entries(stockMeshes)) { m.material = mat(k === mesh ? cssVar("--old") : 0xbdbab0, k === mesh ? .45 : 1); m.visible = !newMeshes[k] || k === mesh; }
+  $("preset").innerHTML = ["Body frame, mm", "Body frame, m", ...Object.keys(presets[mesh] || {})].map(n => `<option>${n}</option>`).join("");
+  if (presets[mesh]) $("preset").value = Object.keys(presets[mesh])[0];
+  current = null; $("file").value = "";
+  $("stockreal").value = robot.parts.find(p => p.mesh === mesh).stock_real_g ?? "";
+}
+
+function baseMatrix() {
+  const mesh = $("part").value, p = $("preset").value, M = new THREE.Matrix4();
+  if (p === "Body frame, mm") M.makeScale(.001, .001, .001);
+  else if (p === "Body frame, m") M.identity();
+  else M.set(...presets[mesh][p].flat());
+  return M;
+}
+function placement() {
+  const d = Math.PI / 180, R = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(+$("rx").value * d, +$("ry").value * d, +$("rz").value * d, "XYZ"));
+  const T = new THREE.Matrix4().makeTranslation(+$("tx").value / 1000, +$("ty").value / 1000, +$("tz").value / 1000);
+  return T.multiply(R).multiply(baseMatrix());
+}
+const rows = M => { const e = M.elements; return [0, 1, 2, 3].map(r => [0, 1, 2, 3].map(c => e[c * 4 + r])); };
+
+async function showNew(mesh, url, M) {
+  if (newMeshes[mesh]) bodies[mesh].remove(newMeshes[mesh]);
+  const m = new THREE.Mesh(await stlGeom(url), mat(cssVar("--new")));
+  m.matrixAutoUpdate = false; m.matrix.copy(M); bodies[mesh].add(m); newMeshes[mesh] = m;
+}
+function refresh() { const m = newMeshes[$("part").value]; if (m && current) m.matrix.copy(placement()); }
+["preset", "tx", "ty", "tz", "rx", "ry", "rz"].forEach(id => $(id).addEventListener("input", refresh));
+$("part").onchange = partChanged;
+
+$("file").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  msg("uploading…");
+  const r = await api(`/api/upload?filename=${encodeURIComponent(f.name)}`, await f.arrayBuffer(), true);
+  current = { id: r.id, filename: f.name };
+  const size = r.bounds[1].map((v, i) => v - r.bounds[0][i]);
+  if (Math.max(...size) < 1 && $("preset").value === "Body frame, mm") $("preset").value = "Body frame, m";
+  await showNew($("part").value, `/mesh/upload/${r.id}`, placement());
+  msg(`${f.name}: ${size.map(v => v.toFixed(1)).join(" × ")} (file units), ${r.watertight ? "watertight" : "NOT watertight — mass/inertia will be off"}`);
+};
+
+$("align").onclick = async () => {
+  if (!current) return msg("upload an STL first");
+  msg("aligning…");
+  const r = await api("/api/align", { mesh: $("part").value, upload: current.id, matrix: rows(placement()) });
+  const M = new THREE.Matrix4().set(...r.matrix.flat()), I = new THREE.Matrix4().copy(placement()).invert();
+  // fold the ICP result into the preset as a new start, reset the nudges
+  const mesh = $("part").value; presets[mesh] = { ...(presets[mesh] || {}), "Auto-aligned": r.matrix };
+  partChangedKeep(); $("preset").value = "Auto-aligned"; ["tx", "ty", "tz", "rx", "ry", "rz"].forEach(i => $(i).value = 0); refresh();
+  msg("aligned — check it in the view");
+};
+function partChangedKeep() { const c = current; $("preset").innerHTML = ["Body frame, mm", "Body frame, m", ...Object.keys(presets[$("part").value] || {})].map(n => `<option>${n}</option>`).join(""); current = c; }
+
+$("add").onclick = () => {
+  if (!current) return msg("upload an STL first");
+  swaps[$("part").value] = { upload: current.id, filename: current.filename, matrix: rows(placement()), mass_g: $("mass").value ? +$("mass").value : null, stock_real_g: $("stockreal").value ? +$("stockreal").value : null };
+  stockMeshes[$("part").value].visible = false; drawSwaps(); msg(`${$("part").value} ← ${current.filename}`);
+};
+function drawSwaps() {
+  $("swaps").innerHTML = Object.entries(swaps).map(([k, v]) => `<div><span>${k}</span><span>${v.filename}${v.mass_g ? `, ${v.mass_g} g` : ""}</span></div>`).join("") || `<div class="msg">no parts swapped yet</div>`;
+}
+drawSwaps();
+
+$("save").onclick = async () => {
+  const parts = Object.entries(swaps).map(([mesh, v]) => ({ mesh, ...v }));
+  if (!parts.length) return msg("swap at least one part");
+  const r = await api("/api/save", { name: $("vname").value, parts });
+  $("vname").value = r.name;
+  if (![...$("variants").options].some(o => o.value === r.name)) $("variants").add(new Option(r.name, r.name));
+  $("variants").value = r.name;
+  msg("saved " + r.name + ": " + r.parts.map(p => `${p.mesh} ${(p.mass * 1000).toFixed(1)} g`).join(", "));
+};
+$("variants").onchange = async () => {
+  const name = $("variants").value; if (!name) return;
+  const v = await api(`/api/variant?name=${name}`); $("vname").value = name;
+  for (const p of v.parts) {
+    swaps[p.mesh] = { upload: "variant:" + name, filename: p.source || p.stl, matrix: p.matrix, mass_g: +(p.mass * 1000).toFixed(1) };
+    await showNew(p.mesh, `/mesh/${name}/${p.mesh}`, new THREE.Matrix4()); stockMeshes[p.mesh].visible = false;
+  }
+  drawSwaps(); msg("loaded " + name + " (to edit a part, upload its STL again)");
+};
+const vn = () => { const n = $("vname").value || $("variants").value; if (!n) { msg("save or load a variant first"); throw 0; } return n; };
+
+$("viewer").onclick = async () => { await api("/api/view", { name: vn() }); msg("MuJoCo viewer opening (separate window). Space: run, Backspace: reset."); };
+$("play").onclick = async () => { const r = await api("/api/play", { name: vn(), task: "walk" }); msg("starting policy playback…"); setTimeout(() => open(r.url), 20000); };
+$("train").onclick = async () => {
+  const r = await api("/api/train", { name: vn(), task: $("task").value, target: $("target").value, iterations: +$("iters").value, num_envs: +$("envs").value, flavor: $("flavor").value, warmstart: !!$("warm").value, namespace: $("ns").value });
+  msg("started: " + r.started);
+};
+$("fetch").onclick = async () => { msg("fetching…"); const r = await api("/api/fetch", { name: vn(), task: $("task").value }); msg("saved " + r.onnx + " — upload it from the robot's Walk tuning page"); };
+$("target").onchange = () => { $("envs").value = $("target").value === "hf" ? 4096 : 256; };
+
+setInterval(async () => {
+  const n = $("vname").value || $("variants").value; if (!n) return;
+  const s = await fetch(`/api/status?name=${n}`).then(r => r.json()).catch(() => null); if (!s || !s.logs) return;
+  const key = "train_" + $("task").value, t = s.logs[key] || s.logs.play;
+  if (t) { const at = $("log").scrollTop + $("log").clientHeight >= $("log").scrollHeight - 5; $("log").textContent = t; if (at) $("log").scrollTop = 1e9; }
+}, 3000);
+
+init();
+</script>
+</body>
+</html>
