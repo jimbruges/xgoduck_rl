@@ -7426,3 +7426,25 @@ def roulade_lateral_velocity_penalty(
     """Body-frame lateral (y) linear velocity² — keeps the roll straight."""
     asset: Entity = env.scene[asset_cfg.name]
     return torch.nan_to_num(asset.data.root_link_lin_vel_b[:, 1].pow(2), nan=0.0)
+
+
+def move_when_commanded(
+    env: ManagerBasedRlEnv,
+    command_name: str = "twist",
+    min_cmd: float = 0.1,
+    asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+) -> torch.Tensor:
+    """Shortfall of the base's progress along the commanded xy velocity, 0..1.
+
+    0 when the base moves at (or beyond) the command, 1 when it stands still or goes
+    the wrong way; 0 for commands below min_cmd. Use a negative weight. The
+    exponential tracking reward alone leaves standing still under a slow command
+    worth ~40% of the tracking reward, which a long-footed robot can prefer to walking.
+    """
+    asset: Entity = env.scene[asset_cfg.name]
+    cmd = env.command_manager.get_command(command_name)[:, :2]
+    speed = torch.linalg.norm(cmd, dim=-1)
+    safe = speed.clamp(min=1e-6)
+    progress = (asset.data.root_link_lin_vel_b[:, :2] * cmd).sum(-1) / safe
+    shortfall = ((speed - progress) / safe).clamp(0.0, 1.0)
+    return torch.where(speed > min_cmd, shortfall, torch.zeros_like(shortfall))

@@ -1,4 +1,5 @@
 from mjlab_microduck.train_hook import maybe_submit_to_hf_jobs
+from mjlab_microduck.robot.xgoduck import variants as xgoduck_variants
 
 # `train <task> ... --hf-jobs` submits to HF Jobs and exits here, before any
 # of the cfg imports below: this module is what mjlab's plugin loader pulls
@@ -432,6 +433,11 @@ def _xgoduck_velocity_cfg(**kwargs):
     cfg.rewards["pose"].params["std_standing"] = _std_s
     cfg.rewards["pose"].params["std_walking"] = _std_w
     cfg.rewards["pose"].params["std_running"] = _std_r
+    # Off by default; a robot variant can switch it on (parts.json "rewards").
+    cfg.rewards["move_when_commanded"] = RewardTermCfg(
+        func=microduck_mdp.move_when_commanded, weight=0.0, params={"command_name": "twist"},
+    )
+    xgoduck_variants.apply_rewards(cfg)
     return configure_xgoduck_physics(cfg)
 
 
